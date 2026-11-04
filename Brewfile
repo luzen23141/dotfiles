@@ -132,6 +132,8 @@ cask "claude"
 cask "claude-code@latest"
 # Screen capturing tool
 cask "cleanshot"
+# Database management tool
+cask "dbx"
 # Downloads videos from different websites
 cask "downie"
 cask "font-hack-nerd-font"
@@ -179,4 +181,6 @@ cask "surfshark"
 cask "telegram-desktop"
 # Menu bar manager
 cask "thaw"
+go "golang.org/x/tools/cmd/deadcode"
 go "golang.org/x/tools/cmd/goimports"
+go "honnef.co/go/tools/cmd/staticcheck"
