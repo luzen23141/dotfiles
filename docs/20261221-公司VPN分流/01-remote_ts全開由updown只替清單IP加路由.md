@@ -2,20 +2,24 @@
 
 ## 決策
 
-`children.company.remote_ts = 0.0.0.0/0`，再搭配 `charon.install_routes = no`。CHILD_SA 建立時，由 `updown.sh` 把 `hosts` 裡每個 IP 加上 `/32` 路由，指向隧道介面。
+設定 `children.company.remote_ts = 0.0.0.0/0`，加上 `charon.install_routes = no`。CHILD_SA 建立時，由 `updown.sh` 把 `hosts` 裡每個 IP 加上 `/32` 路由，指到隧道介面。
 
-## 為什麼不直接把 remote_ts 縮小成清單 IP
+## 為什麼不直接把 remote_ts 縮成清單 IP
 
-直覺的做法是把 `remote_ts` 設成清單裡的 IP，讓 strongSwan 自己裝 policy 和路由。2026-12-10 實測過：
+2026-12-10 第一版就是把 `remote_ts` 填成 15 個公司 IP，讓 strongSwan 自己裝 policy。log 實際紀錄如下：
 
-- 第一次連線成功，伺服器接受縮小過的 TS，回應裡是 `TSr` 的子集。
-- 大約 1 小時後 CHILD_SA rekey，伺服器對同一份 TS 清單回 `TS_UNACCEPTABLE`。rekey 失敗、CHILD_SA 被拆掉，分流就整個斷掉。log 裡連續出現幾十筆 `received TS_UNACCEPTABLE notify, no CHILD_SA built`。
+- 第一次連線成功：`CHILD_SA company{1} established ... TS <虛擬IP>/32 === <15 個公司 IP>/32 ...`（log 第 74 行，實際 IP 略）
+- rekey 時被拒：`parsed CREATE_CHILD_SA response 5 [ N(TS_UNACCEPT) ]` → `received TS_UNACCEPTABLE notify, no CHILD_SA built`。之後還連續出現幾十筆。
 
-伺服器在初次 IKE_AUTH 時會窄化 TS，rekey 時卻只接受跟它設定完全相同的 TS。這是伺服器端的行為，我們改不了。從憑證格式（`O=IKEv2 VPN`）推測，伺服器是 hwdsl2 setup-ipsec-vpn 架的 Libreswan，但沒有證實。
+當時從 log 判斷的原因：第一次連線時，伺服器回的是 `0.0.0.0/0`，strongSwan 在自己這邊把它縮成那 15 個 IP，所以成功。rekey 時 strongSwan 改成直接把 15 個 IP 送給伺服器，伺服器只接受 `0.0.0.0/0`，就被拒了。CHILD_SA 大約每小時 rekey 一次，所以舊設定大約每小時會斷一次。
+
+這是伺服器端的行為，我們改不了。
 
 ## 代價
 
-- 加主機要重跑 updown（先 `swanctl -t`、再 `-i`，會斷幾秒），或是手動 `route add`。如果改的是 `remote_ts`，就要重新協商。
-- 分流完全靠路由表。如果別的程式（例如 macOS 內建 VPN）同時加了衝突的路由，會互相影響，所以內建 VPN 的同一組設定要保持斷線。
+- 分流完全靠路由表。內建 VPN 的同一組設定不能同時連。
+- 加主機要重跑 updown，或手動 `route add`。
 
-改成 `0.0.0.0/0` 之後，`TS_UNACCEPTABLE` 一次都沒再出現：2026-12-10 到 12-21 之間，建立過的 CHILD_SA 編號超過 150 個，包含 rekey 和重連。
+## 驗證
+
+改成 `0.0.0.0/0` 之後，charon 在 2026-12-10 23:45 重啟，到 2026-12-21 為止，log 裡 `TS_UNACCEPTABLE` 是 0 次。
