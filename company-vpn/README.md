@@ -2,6 +2,8 @@
 
 公司 IKEv2 VPN 的 split tunnel：用 Homebrew strongSwan 取代 macOS 內建 VPN，只有 hosts 清單裡的 IP 走隧道，其他流量照常直連。
 
+需求、設計取捨、踩過的坑：[`docs/20261221-公司VPN分流/`](../docs/20261221-公司VPN分流/00-公司VPN分流.md)。
+
 ## 檔案放哪
 
 本 repo 是公開的，所以機密不放這裡。
