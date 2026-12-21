@@ -1,0 +1,85 @@
+#!/bin/bash
+# Traffic through the company VPN.
+# Usage: vpn-traffic [-p | -l | -a] [-w SEC] [WINDOW]
+#   WINDOW  30 | 30s | 5m | 1h | 1d  (no unit = seconds)
+#   (default) pf counters since loaded, or over the NEXT WINDOW if given; incl. short-lived git/ssh (needs sudo)
+#   -p      PAST WINDOW from traffic.log (written every minute by launchd com.company.vpn-traffic; no sudo needed)
+#   -l      live open sockets per remote ip:port with process (nettop); closed connections drop out
+#   -a      live mode incl. non-VPN connections (implies -l)
+#   -w SEC  refresh every SEC seconds
+# Without sudo, live mode only sees your own processes. Whole-tunnel totals: sudo swanctl --list-sas
+dir=${VPN_DIR:-/Users/${SUDO_USER:-$USER}/.config/company-vpn}   # hosts + traffic.log (also right under sudo)
+mode=tot wait=0 all=0
+while getopts palw: o; do case $o in p) mode=past;; a) all=1; mode=live;; l) mode=live;; w) wait=$OPTARG;; *) exit 2;; esac; done
+shift $((OPTIND - 1))
+span=0 win=$1
+if [[ -n $win ]]; then
+  [[ $win =~ ^([0-9]+)([smhd]?)$ ]] || { echo "bad window '$win' (e.g. 30, 30s, 5m, 1h, 1d)" >&2; exit 2; }
+  n=${BASH_REMATCH[1]}
+  case ${BASH_REMATCH[2]} in m) span=$((n * 60));; h) span=$((n * 3600));; d) span=$((n * 86400));; *) span=$n;; esac
+fi
+[[ $mode == past && $span -eq 0 ]] && { echo "-p needs a WINDOW, e.g. vpn-traffic -p 30m" >&2; exit 2; }
+
+pfsl() { pfctl -a com.apple/company-vpn -sl 2>&1; }
+
+# stdin: "label in out packets" (label = ip:port:name, port "*" = rest of that host) -> summed, sorted table
+table() {
+  local out
+  out=$(awk -v note="$1" '
+    function h(b) { return b >= 1048576 ? sprintf("%.1fM", b/1048576) : b >= 1024 ? sprintf("%.1fK", b/1024) : b "B" }
+    { tin[$1] += $2; tout[$1] += $3; tc[$1] += $4 }
+    END {
+      printf "%-22s %-14s %9s %9s %8s\n", "HOST:PORT", "NAME", "IN", "OUT", "PACKETS"
+      for (k in tin) if (tc[k] > 0) { split(k, a, ":"); printf "%-22s %-14s %9s %9s %8d\n", a[1] ":" a[2], a[3], h(tin[k]), h(tout[k]), tc[k]; si += tin[k]; so += tout[k] }
+      printf "-- total: in %s out %s (%s; rows with 0 packets hidden)\n", h(si+0), h(so+0), note
+    }')
+  sed -n 1p <<<"$out"; sed '1d;$d' <<<"$out" | sort; tail -1 <<<"$out"
+}
+
+totals() {
+  # pfctl -sl: label evaluations packets bytes in_packets in_bytes out_packets out_bytes ...
+  # "in" = replies (download), "out" = upload. With a window, baseline lines get "- " and are subtracted.
+  local base="" note="since counters loaded"
+  if ((span > 0)); then
+    base=$(pfsl); note="next $win"
+    ((wait > 0)) || echo "measuring for $win ..." >&2
+    sleep "$span"
+  fi
+  { [[ -n $base ]] && sed 's/^/- /' <<<"$base"; pfsl; } | awk '
+    { s = 1; if ($1 == "-") { s = -1; $0 = substr($0, 3) } }
+    NF < 8 { if (s > 0) print > "/dev/stderr"; next }
+    { print $1, s * $6, s * $8, s * $3 }' | table "$note"
+}
+
+past() {
+  # traffic.log lines: epoch label in out packets (per-minute deltas)
+  [[ -r $dir/traffic.log ]] || { echo "no $dir/traffic.log yet (is launchd com.company.vpn-traffic loaded?)" >&2; return 1; }
+  awk -v c=$(($(date +%s) - span)) '$1 >= c { print $2, $3, $4, $5 }' "$dir/traffic.log" | table "past $win, 1-min resolution"
+}
+
+show() {
+  local out
+  out=$(nettop -L 1 -n -x -J bytes_in,bytes_out 2>/dev/null |
+  awk -F, -v all=$all -v hosts="$dir/hosts" '
+    BEGIN { while ((getline l < hosts) > 0) if (l ~ /^[0-9]/) { split(l, f, /[ \t]+/); lab=l; sub(/^[0-9.]+[ \t]+/, "", lab); vpn[f[1]] = lab } }
+    function h(b) { return b >= 1048576 ? sprintf("%.1fM", b/1048576) : b >= 1024 ? sprintf("%.1fK", b/1024) : b "B" }
+    NR == 1 { next }
+    $1 !~ /<->/ { proc = $1; next }
+    {
+      split($1, p, "<->"); r = p[2]; ip = r; sub(/:[0-9*]+$/, "", ip)
+      if (ip ~ /\*/ || ip ~ /^127\./ || ip ~ /^::1/) next
+      tag = (ip in vpn) ? "VPN" : "direct"
+      if (tag == "direct" && !all) { nd++; next }
+      k = tag SUBSEP r; tin[k] += $2; tout[k] += $3; pr[k] = proc; lb[k] = (ip in vpn) ? vpn[ip] : ""
+      if (tag == "VPN") { vin += $2; vout += $3 }
+    }
+    END {
+      printf "%-6s %-22s %9s %9s  %-24s %s\n", "", "REMOTE", "IN", "OUT", "PROCESS", "LABEL"
+      for (k in tin) { split(k, a, SUBSEP); printf "%-6s %-22s %9s %9s  %-24s %s\n", a[1], a[2], h(tin[k]), h(tout[k]), pr[k], lb[k] }
+      printf "-- VPN total (open sockets): in %s out %s", h(vin+0), h(vout+0); if (!all) printf "  | %d direct hidden (-a)", nd; print ""
+    }')
+  sed -n 1p <<<"$out"; sed '1d;$d' <<<"$out" | sort -k1,1r -k2; tail -1 <<<"$out"
+}
+
+run() { case $mode in tot) totals;; past) past;; live) show;; esac; }
+if ((wait > 0)); then while :; do clear; date '+%T'; run; sleep "$wait"; done; else run; fi
