@@ -56,6 +56,34 @@ root 執行的腳本從自身路徑推導 `~/.config/company-vpn`，所以本目
 
 hosts 每行是 `IP  註解`，`name:port[/port]` 形式的 token 會變成分 port 的流量計數。只能寫 IP，不能寫網域或萬用字元；Cloudflare 上的網域 IP 是共用的，而且會變，失效時要重查。
 
+## 換憑證（用戶端憑證 2027-01-02 到期）
+
+向公司拿新的 `.mobileconfig`。p12 要用描述檔**內嵌**的那份，密碼在同一個 payload 的 `Password` 欄位；描述檔旁邊獨立的 `.p12` 用這組密碼解不開。下面是 2026-12-10 實際用過的做法（當時的描述檔沒有簽章，`plistlib` 可以直接讀）：
+
+```bash
+cd ~/.config/company-vpn
+P=$(python3 - "/path/to/新的.mobileconfig" <<'EOF'
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], 'rb'))
+for c in p['PayloadContent']:
+    if c['PayloadType'].endswith('pkcs12'):
+        open('client.p12', 'wb').write(c['PayloadContent']); print(c['Password'])
+    elif c['PayloadType'].endswith('root'):
+        open('ca.der', 'wb').write(c['PayloadContent'])
+EOF
+)
+for o in "" -legacy; do
+  openssl pkcs12 $o -in client.p12 -passin pass:"$P" -nokeys -clcerts -out client.pem 2>/dev/null &&
+  openssl pkcs12 $o -in client.p12 -passin pass:"$P" -nocerts -nodes -out client.key 2>/dev/null && break
+done
+openssl x509 -inform der -in ca.der -out ca.pem; chmod 600 client.* ca.*
+openssl x509 -in client.pem -noout -subject -enddate   # CN 要跟 company.conf 的 local.id 一致
+sudo swanctl --load-creds && sudo swanctl -t -c company && sudo swanctl -i -c company
+bash ~/dotfiles/bin/backup.sh backup company-vpn
+```
+
+strongSwan 讀的憑證路徑是 symlink，指向這個資料夾，所以只要覆蓋這裡的檔案，不用重跑 `install.sh`。
+
 ## 地雷
 
 - **`remote_ts` 必須是 `0.0.0.0/0`**：縮小成清單 IP 的話，初次連線成功，但約 1 小時後 CHILD_SA rekey 時，伺服器會回 `TS_UNACCEPTABLE`。所以改由 `install_routes = no` 加 `updown.sh` 做分流。

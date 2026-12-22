@@ -98,6 +98,8 @@ brew "ruff"
 brew "shellcheck"
 # Autoformat shell script source code
 brew "shfmt"
+# VPN based on IPsec
+brew "strongswan"
 # TOML toolkit written in Rust
 brew "taplo"
 # User interface to the TELNET protocol
